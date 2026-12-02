@@ -481,10 +481,8 @@ ms_vblank_emul_queue(xf86CrtcPtr crtc, ms_queue_flag flags, uint64_t msc,
 {
     uint64_t now_msc, ust;
 
-    if (!xf86_crtc_on(crtc)) {
-        ms_drm_abort_seq(crtc->scrn, seq);
+    if (!xf86_crtc_on(crtc))
         return FALSE;
-    }
 
     ms_vblank_emul_at(crtc, GetTimeInMicros(), &now_msc, &ust);
     if (flags & MS_QUEUE_RELATIVE)
@@ -607,19 +605,15 @@ ms_queue_coalesce(xf86CrtcPtr crtc, uint32_t seq, uint64_t msc)
     return TRUE;
 }
 
-Bool
-ms_queue_vblank(xf86CrtcPtr crtc, ms_queue_flag flags,
-                uint64_t msc, uint64_t *msc_queued, uint32_t seq)
+static Bool
+ms_queue_kernel_vblank(xf86CrtcPtr crtc, ms_queue_flag flags,
+                       uint64_t msc, uint64_t *msc_queued, uint32_t seq)
 {
     ScrnInfoPtr scrn = crtc->scrn;
     modesettingPtr ms = modesettingPTR(scrn);
     drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
     drmVBlank vbl;
     int ret;
-
-    /* Try coalescing this event into another to avoid event queue exhaustion */
-    if (flags == MS_QUEUE_ABSOLUTE && ms_queue_coalesce(crtc, seq, msc))
-        return TRUE;
 
     for (;;) {
         if (ms->emulate_vblank)
@@ -680,12 +674,25 @@ ms_queue_vblank(xf86CrtcPtr crtc, ms_queue_flag flags,
             ms_emulate_vblank(ms, scrn);
             continue;
         }
-        if (errno != EBUSY) {
-            ms_drm_abort_seq(scrn, seq);
+        if (errno != EBUSY)
             return FALSE;
-        }
         ms_flush_drm_events(xf86ScrnToScreen(scrn));
     }
+}
+
+Bool
+ms_queue_vblank(xf86CrtcPtr crtc, ms_queue_flag flags,
+                uint64_t msc, uint64_t *msc_queued, uint32_t seq)
+{
+    /* Try coalescing this event into another to avoid event queue exhaustion */
+    if (flags == MS_QUEUE_ABSOLUTE && ms_queue_coalesce(crtc, seq, msc))
+        return TRUE;
+
+    if (ms_queue_kernel_vblank(crtc, flags, msc, msc_queued, seq))
+        return TRUE;
+
+    ms_drm_abort_seq(crtc->scrn, seq);
+    return FALSE;
 }
 
 /**
@@ -901,6 +908,35 @@ ms_event_msc(xf86CrtcPtr crtc, uint32_t seq, uint64_t frame, uint64_t ns,
     return msc;
 }
 
+static struct ms_drm_queue *
+ms_drm_first_lost(xf86CrtcPtr crtc)
+{
+    struct ms_drm_queue *q;
+
+    xorg_list_for_each_entry(q, &ms_drm_queue, list) {
+        if (q->crtc == crtc && q->lost)
+            return q;
+    }
+    return NULL;
+}
+
+static void
+ms_drm_handle_lost(xf86CrtcPtr crtc, uint64_t next_msc, uint64_t msc, uint64_t ust)
+{
+    struct ms_drm_queue *q;
+
+    xorg_list_for_each_entry(q, &ms_drm_queue, list) {
+        if (q->crtc == crtc && !q->kernel_queued && q->msc < next_msc)
+            q->lost = TRUE;
+    }
+
+    while ((q = ms_drm_first_lost(crtc))) {
+        xorg_list_del(&q->list);
+        q->handler(msc, ust, q->data);
+        free(q);
+    }
+}
+
 static void
 ms_drm_sequence_handler(int fd, uint64_t frame, uint64_t ns, Bool is64bit, uint64_t user_data)
 {
@@ -908,7 +944,7 @@ ms_drm_sequence_handler(int fd, uint64_t frame, uint64_t ns, Bool is64bit, uint6
     uint32_t seq = (uint32_t) user_data;
     xf86CrtcPtr crtc = NULL;
     drmmode_crtc_private_ptr drmmode_crtc;
-    uint64_t msc, next_msc = UINT64_MAX;
+    uint64_t msc, unqueued_msc = UINT64_MAX, next_msc = UINT64_MAX;
 
     /* Handle the seq for this event first in order to get the CRTC */
     xorg_list_for_each_entry(q, &ms_drm_queue, list) {
@@ -949,14 +985,13 @@ ms_drm_sequence_handler(int fd, uint64_t frame, uint64_t ns, Bool is64bit, uint6
         SetBlockHandlerDeadline(GetTimeInMicros());
 
     /* Find this CRTC's next queued MSC and next non-queued MSC to be handled */
-    msc = UINT64_MAX;
     xorg_list_for_each_entry(q, &ms_drm_queue, list) {
         if (q->crtc == crtc) {
             if (q->kernel_queued) {
                 if (q->msc < next_msc)
                     next_msc = q->msc;
-            } else if (q->msc < msc) {
-                msc = q->msc;
+            } else if (q->msc < unqueued_msc) {
+                unqueued_msc = q->msc;
                 seq = q->seq;
             }
         }
@@ -965,13 +1000,11 @@ ms_drm_sequence_handler(int fd, uint64_t frame, uint64_t ns, Bool is64bit, uint6
     /* Queue an event if the next queued MSC isn't soon enough */
     drmmode_crtc = crtc->driver_private;
     drmmode_crtc->next_msc = next_msc;
-    if (msc < next_msc && !ms_queue_vblank(crtc, MS_QUEUE_ABSOLUTE, msc, NULL, seq)) {
+    if (unqueued_msc < next_msc &&
+        !ms_queue_kernel_vblank(crtc, MS_QUEUE_ABSOLUTE, unqueued_msc, NULL, seq)) {
         xf86DrvMsg(crtc->scrn->scrnIndex, X_WARNING,
-                   "failed to queue next vblank event, aborting lost events\n");
-        xorg_list_for_each_entry_safe(q, tmp, &ms_drm_queue, list) {
-            if (q->crtc == crtc && q->msc < next_msc)
-                ms_drm_abort_one(q);
-        }
+                   "failed to queue next vblank event, handling waiting events now\n");
+        ms_drm_handle_lost(crtc, next_msc, msc, ns / 1000);
     }
 }
 

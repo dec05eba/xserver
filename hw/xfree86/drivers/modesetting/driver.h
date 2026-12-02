@@ -97,6 +97,7 @@ struct ms_drm_queue {
     ms_drm_abort_proc abort;
     Bool kernel_queued;
     Bool aborted;
+    Bool lost;
 };
 
 typedef struct _modesettingRec {
