@@ -201,6 +201,7 @@ typedef struct _CompServerDeferredWm {
 typedef struct _CompServerSyncRequest {
     SyncTrigger trigger;
     int64_t value;
+    uint64_t lastFrame;
     Bool sent;
     Bool waiting;
 } CompServerSyncRequestRec;

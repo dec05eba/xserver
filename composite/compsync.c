@@ -174,11 +174,12 @@ compServerSyncReady(CompServerWindowPtr sw)
     WindowPtr pClient = compServerClientWindow(sw->pWin);
 
     sync->waiting = FALSE;
+    sync->lastFrame = present_window_last_frame(pClient);
     if (!sw->wait.active) {
         sync->sent = FALSE;
         compServerEndWait(sw);
     }
-    else if (!present_window_has_pending_frames(pClient))
+    else if (!present_window_has_pending_frames(pClient, sync->lastFrame))
         compServerFinishFrame(sw);
 }
 
@@ -384,7 +385,8 @@ CompositeServerPresented(WindowPtr pWin, PixmapPtr pPixmap)
         pPixmap->drawable.height == pWin->drawable.height;
 
     if (sw->wait.sync.sent ?
-        !sw->wait.sync.waiting && !present_window_has_pending_frames(pWin) :
+        !sw->wait.sync.waiting &&
+        !present_window_has_pending_frames(pWin, sw->wait.sync.lastFrame) :
         matches)
         compServerFinishFrame(sw);
     else if (!matches && pWin == sw->pWin)

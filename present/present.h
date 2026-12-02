@@ -213,8 +213,11 @@ present_register_complete_notify(present_complete_notify_proc proc);
 extern _X_EXPORT Bool
 present_can_window_flip(WindowPtr window);
 
+extern _X_EXPORT uint64_t
+present_window_last_frame(WindowPtr window);
+
 extern _X_EXPORT Bool
-present_window_has_pending_frames(WindowPtr window);
+present_window_has_pending_frames(WindowPtr window, uint64_t up_to_frame);
 
 extern _X_EXPORT Bool
 present_window_vblank_timing(WindowPtr window, uint64_t *ust, uint64_t *interval);

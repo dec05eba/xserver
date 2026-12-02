@@ -77,6 +77,7 @@ struct present_vblank {
     int16_t             y_off;
     CARD16              kind;
     uint64_t            event_id;
+    uint64_t            frame;
     uint64_t            target_msc;     /* target MSC when present should complete */
     uint64_t            exec_msc;       /* MSC at which present can be executed */
     uint64_t            msc_offset;
@@ -261,6 +262,7 @@ struct present_window_priv {
     struct xorg_list       vblank;
     struct xorg_list       notifies;
     uint64_t               unlatched_event_id;
+    uint64_t               last_frame;
 };
 
 #define PresentCrtcNeverSet     ((RRCrtcPtr) 1)

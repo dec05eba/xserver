@@ -151,8 +151,16 @@ present_can_window_flip(WindowPtr window)
     return screen_priv->can_window_flip(window);
 }
 
+uint64_t
+present_window_last_frame(WindowPtr window)
+{
+    present_window_priv_ptr window_priv = present_window_priv(window);
+
+    return window_priv ? window_priv->last_frame : 0;
+}
+
 Bool
-present_window_has_pending_frames(WindowPtr window)
+present_window_has_pending_frames(WindowPtr window, uint64_t up_to_frame)
 {
     present_window_priv_ptr window_priv = present_window_priv(window);
     present_vblank_ptr vblank;
@@ -161,7 +169,7 @@ present_window_has_pending_frames(WindowPtr window)
         return FALSE;
 
     xorg_list_for_each_entry(vblank, &window_priv->vblank, window_list) {
-        if (vblank->pixmap && !vblank->executed)
+        if (vblank->pixmap && !vblank->executed && vblank->frame <= up_to_frame)
             return TRUE;
     }
     return FALSE;

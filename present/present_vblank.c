@@ -111,6 +111,7 @@ present_vblank_init(present_vblank_ptr vblank,
 
     if (pixmap) {
         vblank->kind = PresentCompleteKindPixmap;
+        vblank->frame = ++window_priv->last_frame;
         pixmap->refcnt++;
     } else
         vblank->kind = PresentCompleteKindNotifyMSC;
