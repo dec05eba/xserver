@@ -204,6 +204,8 @@ typedef struct _CompServerSyncRequest {
     uint64_t lastFrame;
     Bool sent;
     Bool waiting;
+    Bool newSizeDrawn;
+    int missedAcks;
 } CompServerSyncRequestRec;
 
 typedef struct _CompServerFrameWait {

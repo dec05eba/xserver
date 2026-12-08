@@ -41,6 +41,7 @@
 #include "xacestr.h"
 
 #define COMP_SERVER_FRAME_TIMEOUT_MS 200
+#define COMP_SERVER_MAX_MISSED_SYNC_ACKS 2
 #define COMP_SERVER_GEOMETRY_MASK (CWX | CWY | CWWidth | CWHeight | CWBorderWidth)
 
 static int (*compServerConfigureWindow) (ClientPtr client);
@@ -148,7 +149,12 @@ compServerFinishFrame(CompServerWindowPtr sw)
 static CARD32
 compServerFrameTimeout(OsTimerPtr timer, CARD32 time, void *arg)
 {
-    compServerFinishFrame(arg);
+    CompServerWindowPtr sw = arg;
+    CompServerSyncRequestRec *sync = &sw->wait.sync;
+
+    if (sync->waiting && sync->newSizeDrawn)
+        sync->missedAcks++;
+    compServerFinishFrame(sw);
     return 0;
 }
 
@@ -194,8 +200,11 @@ compServerSyncCheck(SyncTrigger *pTrigger, int64_t oldval)
 static void
 compServerSyncFired(SyncTrigger *pTrigger)
 {
+    CompServerWindowPtr sw = compServerSyncWindow(pTrigger);
+
     SyncDeleteTriggerFromSyncObject(pTrigger);
-    compServerSyncReady(compServerSyncWindow(pTrigger));
+    sw->wait.sync.missedAcks = 0;
+    compServerSyncReady(sw);
 }
 
 static void
@@ -216,6 +225,7 @@ compServerWaitForSync(CompServerWindowPtr sw, SyncCounter *pCounter,
     sync->value = value;
     sync->sent = TRUE;
     sync->waiting = TRUE;
+    sync->newSizeDrawn = FALSE;
     sync->trigger = (SyncTrigger) {
         .pSync = &pCounter->sync,
         .test_value = value,
@@ -227,6 +237,14 @@ compServerWaitForSync(CompServerWindowPtr sw, SyncCounter *pCounter,
     compServerArmFrameTimeout(sw);
 }
 
+static Bool
+compServerClientAcksSyncRequests(CompServerSyncRequestRec *sync, SyncCounter *pCounter)
+{
+    if (pCounter->value >= sync->value)
+        sync->missedAcks = 0;
+    return sync->missedAcks < COMP_SERVER_MAX_MISSED_SYNC_ACKS;
+}
+
 static void
 compServerSendSyncRequest(CompServerWindowPtr sw)
 {
@@ -235,7 +253,7 @@ compServerSendSyncRequest(CompServerWindowPtr sw)
     SyncCounter *pCounter = compServerSyncCounter(pWin);
     xEvent event = { .u.clientMessage.window = pWin->drawable.id };
 
-    if (!pCounter)
+    if (!pCounter || !compServerClientAcksSyncRequests(sync, pCounter))
         return;
 
     compServerWaitForSync(sw, pCounter, max(sync->value, pCounter->value) + 1);
@@ -383,6 +401,8 @@ CompositeServerPresented(WindowPtr pWin, PixmapPtr pPixmap)
 
     matches = pPixmap->drawable.width == pWin->drawable.width &&
         pPixmap->drawable.height == pWin->drawable.height;
+    if (matches && sw->wait.sync.waiting)
+        sw->wait.sync.newSizeDrawn = TRUE;
 
     if (sw->wait.sync.sent ?
         !sw->wait.sync.waiting &&
