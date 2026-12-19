@@ -56,6 +56,9 @@ crash. Its `egl` backend then shows wrong colors because it picks a 10-bit EGL
 config for its own 8-bit window, so use another backend, for example
 `X_ENABLE_30BIT_VISUAL=1 picom --backend xrender`.
 
+On NVIDIA GPUs picom's `glx` and `egl` backends don't work, see
+[NVIDIA](#nvidia).
+
 `TearFree` is the old name of this option. It still works but is deprecated,
 and if both are set `Compositing` is used.
 
@@ -292,6 +295,15 @@ Select the modesetting driver in the Device section of xorg.conf (for example `/
 
 HDR also needs the NVIDIA kernel driver to expose the properties listed in the
 HDR section.
+
+NVIDIA's GLX and EGL libraries only support `GLX_EXT_texture_from_pixmap` and
+`EGL_KHR_image_pixmap` with NVIDIA's own Xorg driver, not with the modesetting
+driver. Programs that use them to draw other windows don't work, such as picom
+with the `glx` or `egl` backend and xfwm4's compositor with `--vblank=glx`.
+This is a limitation in NVIDIA's driver. The plan is to fix it in the future by
+implementing NVIDIA's proprietary NV-GLX X11 protocol in the X server. Until
+then, use the built-in compositing, or if compositing is turned off, use
+`picom --backend xrender` or `xfwm4 --vblank=xpresent`.
 
 Multiple GPUs
 -------------
