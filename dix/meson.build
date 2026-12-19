@@ -6,6 +6,7 @@ srcs_dix = [
     'dispatch.c',
     'dixfonts.c',
     'main.c',
+    'optional_visual.c',
     'dixutils.c',
     'enterleave.c',
     'events.c',

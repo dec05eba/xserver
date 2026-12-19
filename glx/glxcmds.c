@@ -48,6 +48,7 @@
 #include "indirect_util.h"
 #include "protocol-versions.h"
 #include "glxvndabi.h"
+#include "optional_visual.h"
 #include "xace.h"
 
 static char GLXServerVendorName[] = "SGI";
@@ -908,6 +909,7 @@ __glXDisp_GetVisualConfigs(__GLXclientState * cl, GLbyte * pc)
     __GLXconfig *modes;
     CARD32 buf[GLX_VIS_CONFIG_TOTAL];
     int p, i, err;
+    int numVisibleVisuals = 0;
 
     __GLX_DECLARE_SWAP_VARIABLES;
     __GLX_DECLARE_SWAP_ARRAY_VARIABLES;
@@ -915,12 +917,17 @@ __glXDisp_GetVisualConfigs(__GLXclientState * cl, GLbyte * pc)
     if (!validGlxScreen(cl->client, req->screen, &pGlxScreen, &err))
         return err;
 
+    for (i = 0; i < pGlxScreen->numVisuals; i++) {
+        if (!IsVisualHiddenFromClient(client, pGlxScreen->pScreen, pGlxScreen->visuals[i]->visualID))
+            numVisibleVisuals++;
+    }
+
     xGLXGetVisualConfigsReply reply = {
         .type = X_Reply,
         .sequenceNumber = client->sequence,
-        .length = (pGlxScreen->numVisuals *
+        .length = (numVisibleVisuals *
                    __GLX_SIZE_CARD32 * GLX_VIS_CONFIG_TOTAL) >> 2,
-        .numVisuals = pGlxScreen->numVisuals,
+        .numVisuals = numVisibleVisuals,
         .numProps = GLX_VIS_CONFIG_TOTAL
     };
 
@@ -935,6 +942,8 @@ __glXDisp_GetVisualConfigs(__GLXclientState * cl, GLbyte * pc)
 
     for (i = 0; i < pGlxScreen->numVisuals; i++) {
         modes = pGlxScreen->visuals[i];
+        if (IsVisualHiddenFromClient(client, pGlxScreen->pScreen, modes->visualID))
+            continue;
 
         p = 0;
         buf[p++] = modes->visualID;
@@ -1047,15 +1056,19 @@ DoGetFBConfigs(__GLXclientState * cl, unsigned screen)
     WriteToClient(client, sz_xGLXGetFBConfigsReply, &reply);
 
     for (modes = pGlxScreen->fbconfigs; modes != NULL; modes = modes->next) {
+        Bool hideVisual = modes->visualID != 0 && IsVisualHiddenFromClient(client, pGlxScreen->pScreen, modes->visualID);
+        VisualID visualID = hideVisual ? 0 : modes->visualID;
+        int drawableType = hideVisual ? modes->drawableType & ~GLX_WINDOW_BIT : modes->drawableType;
+
         p = 0;
 
 #define WRITE_PAIR(tag,value) \
     do { buf[p++] = tag ; buf[p++] = value ; } while( 0 )
 
-        WRITE_PAIR(GLX_VISUAL_ID, modes->visualID);
+        WRITE_PAIR(GLX_VISUAL_ID, visualID);
         WRITE_PAIR(GLX_FBCONFIG_ID, modes->fbconfigID);
         WRITE_PAIR(GLX_X_RENDERABLE,
-                   (modes->drawableType & (GLX_WINDOW_BIT | GLX_PIXMAP_BIT)
+                   (drawableType & (GLX_WINDOW_BIT | GLX_PIXMAP_BIT)
                     ? GL_TRUE
                     : GL_FALSE));
 
@@ -1090,7 +1103,7 @@ DoGetFBConfigs(__GLXclientState * cl, unsigned screen)
         WRITE_PAIR(GLX_SAMPLES_SGIS, modes->samples);
         WRITE_PAIR(GLX_SAMPLE_BUFFERS_SGIS, modes->sampleBuffers);
         WRITE_PAIR(GLX_VISUAL_SELECT_GROUP_SGIX, modes->visualSelectGroup);
-        WRITE_PAIR(GLX_DRAWABLE_TYPE, modes->drawableType);
+        WRITE_PAIR(GLX_DRAWABLE_TYPE, drawableType);
         WRITE_PAIR(GLX_BIND_TO_TEXTURE_RGB_EXT, modes->bindToTextureRgb);
         WRITE_PAIR(GLX_BIND_TO_TEXTURE_RGBA_EXT, modes->bindToTextureRgba);
         WRITE_PAIR(GLX_BIND_TO_MIPMAP_TEXTURE_EXT, modes->bindToMipmapTexture);

@@ -249,6 +249,14 @@ initGlxVisual(VisualPtr visual, __GLXconfig * config)
     visual->offsetBlue = findFirstSet(config->blueMask);
 }
 
+#ifdef COMPOSITE
+static Bool
+visualUsesDuplicatedConfigs(ScreenPtr pScreen, VisualPtr visual)
+{
+    return visual->nplanes != 30 && compIsAlternateVisual(pScreen, visual->vid);
+}
+#endif
+
 static __GLXconfig *
 pickFBConfig(__GLXscreen * pGlxScreen, VisualPtr visual)
 {
@@ -282,9 +290,7 @@ pickFBConfig(__GLXscreen * pGlxScreen, VisualPtr visual)
             continue;
 #ifdef COMPOSITE
         if (!noCompositeExtension) {
-            /* Use only duplicated configs for compIsAlternateVisuals */
-            if (!!compIsAlternateVisual(pGlxScreen->pScreen, visual->vid) !=
-                !!config->duplicatedForComp)
+            if (visualUsesDuplicatedConfigs(pGlxScreen->pScreen, visual) != !!config->duplicatedForComp)
                 continue;
         }
 #endif

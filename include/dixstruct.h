@@ -111,6 +111,7 @@ typedef struct _Client {
     DeviceIntPtr clientPtr;
     ClientIdPtr clientIds;
     int req_fds;
+    Bool hide30BitVisual;
 } ClientRec;
 
 static inline void

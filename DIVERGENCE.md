@@ -244,14 +244,14 @@ window with a 30-bit visual.
 The 30-bit visual is only offered to programs started with
 `X_ENABLE_30BIT_VISUAL=1` or `ENABLE_HDR_WSI=1` (which also enables
 VK_hdr_layer) in their environment, for example
-`X_ENABLE_30BIT_VISUAL=1 mpv video.mkv` for the mpv build. Some programs, such
-as VLC and picom's `egl` backend, show wrong colors when the 30-bit visual is
-offered because they pick a 10-bit OpenGL config for their 8-bit window.
-Offering it only on request is a temporary solution until that is fixed. The
-variable only works for programs on the same computer as the X server, and
-only when it's set when the program starts, not when the program sets it
-itself. A separate compositor such as picom needs it too, see
-[Compositing](#compositing).
+`X_ENABLE_30BIT_VISUAL=1 mpv video.mkv` for the mpv build. Those programs can
+render into it with Vulkan, EGL or GLX. Some programs, such as VLC and picom's
+`egl` backend, show wrong colors when the 30-bit visual is offered because
+they pick a 10-bit OpenGL config for their 8-bit window. Offering it only on
+request is a temporary solution until that is fixed. The variable only works
+for programs on the same computer as the X server, and only when it's set when
+the program starts, not when the program sets it itself. A separate compositor
+such as picom needs it too, see [Compositing](#compositing).
 
 Here's a demo that shows HDR working in this X server:
 
