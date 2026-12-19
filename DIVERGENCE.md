@@ -49,11 +49,12 @@ compositing you lose transparency without a separate compositor,
 `_NET_WM_WINDOW_OPACITY`, synchronized window resizing, `_NET_WM_FRAME_DRAWN`
 and overlay planes.
 
-picom's `egl` backend shows wrong colors when picom is started with
-`X_ENABLE_30BIT_VISUAL=1` (see [HDR](#hdr)). It then picks the 10-bit EGL
-config that exists for HDR windows instead of one matching its own 8-bit
-window. The `glx` backend doesn't have this problem, but it can't draw windows
-that use the 30-bit visual.
+When programs that make their window with the 30-bit visual are used, such as
+the mpv build with HDR (see [HDR](#hdr)), picom has to be started with
+`X_ENABLE_30BIT_VISUAL=1`. Otherwise it doesn't draw those windows and can
+crash. Its `egl` backend then shows wrong colors because it picks a 10-bit EGL
+config for its own 8-bit window, so use another backend, for example
+`X_ENABLE_30BIT_VISUAL=1 picom --backend xrender`.
 
 `TearFree` is the old name of this option. It still works but is deprecated,
 and if both are set `Compositing` is used.
@@ -249,8 +250,8 @@ offered because they pick a 10-bit OpenGL config for their 8-bit window.
 Offering it only on request is a temporary solution until that is fixed. The
 variable only works for programs on the same computer as the X server, and
 only when it's set when the program starts, not when the program sets it
-itself. A separate compositor such as picom needs it to draw windows that use
-the 30-bit visual.
+itself. A separate compositor such as picom needs it too, see
+[Compositing](#compositing).
 
 Here's a demo that shows HDR working in this X server:
 
