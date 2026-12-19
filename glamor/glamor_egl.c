@@ -1650,7 +1650,7 @@ glamor_egl_screen_init(ScreenPtr screen, struct glamor_context *glamor_ctx)
     }
 #endif
 #ifdef GLXEXT
-    if (!vendor_initialized) {
+    if (!vendor_initialized && !screen->isGPU) {
         GlxPushProvider(&glamor_provider);
         xorgGlxCreateVendor();
         vendor_initialized = TRUE;
