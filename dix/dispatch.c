@@ -3700,6 +3700,92 @@ ProcInitialConnection(ClientPtr client)
     return Success;
 }
 
+static xDepth *
+NextConnectionDepth(xDepth *depth)
+{
+    return (xDepth *) ((char *) (depth + 1) + depth->nVisuals * sizeof(xVisualType));
+}
+
+static Bool
+IsOptional30BitDepth(const xWindowRoot *root, const xDepth *depth)
+{
+    return depth->depth == 30 && root->rootDepth != 30;
+}
+
+static char *
+CreateConnectionInfoWithout30BitVisuals(size_t *length)
+{
+    int numRoots = ((xConnSetup *) ConnectionInfo)->numRoots;
+    xWindowRoot *root = (xWindowRoot *) (ConnectionInfo + connBlockScreenStart);
+    size_t written = connBlockScreenStart;
+    Bool removedDepth = FALSE;
+    char *filteredConnectionInfo;
+
+    filteredConnectionInfo = malloc(connSetupPrefix.length << 2);
+    if (!filteredConnectionInfo)
+        return NULL;
+
+    memcpy(filteredConnectionInfo, ConnectionInfo, connBlockScreenStart);
+
+    for (int i = 0; i < numRoots; i++) {
+        xWindowRoot *filteredRoot = (xWindowRoot *) (filteredConnectionInfo + written);
+        xDepth *depth = (xDepth *) (root + 1);
+
+        *filteredRoot = *root;
+        filteredRoot->nDepths = 0;
+        written += sizeof(xWindowRoot);
+
+        for (int j = 0; j < root->nDepths; j++) {
+            xDepth *nextDepth = NextConnectionDepth(depth);
+            size_t depthLength = (char *) nextDepth - (char *) depth;
+
+            if (IsOptional30BitDepth(root, depth)) {
+                removedDepth = TRUE;
+            } else {
+                memcpy(filteredConnectionInfo + written, depth, depthLength);
+                written += depthLength;
+                filteredRoot->nDepths++;
+            }
+
+            depth = nextDepth;
+        }
+
+        root = (xWindowRoot *) depth;
+    }
+
+    if (!removedDepth) {
+        free(filteredConnectionInfo);
+        return NULL;
+    }
+
+    *length = written;
+    return filteredConnectionInfo;
+}
+
+static Bool
+ClientEnables30BitVisual(ClientPtr client)
+{
+    static const char *const enableEntries[] = {
+        "X_ENABLE_30BIT_VISUAL=1",
+        "ENABLE_HDR_WSI=1",
+    };
+
+    return ProcessEnvironmentContainsAny(DetermineClientPid(client), enableEntries, ARRAY_SIZE(enableEntries));
+}
+
+static char *
+CreateConnectionInfoForClient(ClientPtr client, size_t *length)
+{
+    char *connectionInfoWithout30BitVisuals = CreateConnectionInfoWithout30BitVisuals(length);
+
+    if (connectionInfoWithout30BitVisuals && ClientEnables30BitVisual(client)) {
+        free(connectionInfoWithout30BitVisuals);
+        return NULL;
+    }
+
+    return connectionInfoWithout30BitVisuals;
+}
+
 static int
 SendConnSetup(ClientPtr client, const char *reason)
 {
@@ -3708,6 +3794,9 @@ SendConnSetup(ClientPtr client, const char *reason)
     int numScreens;
     char *lConnectionInfo;
     xConnSetupPrefix *lconnSetupPrefix;
+    char *clientConnectionInfo;
+    size_t clientConnectionInfoLength;
+    xConnSetupPrefix clientSetupPrefix;
 
     if (reason) {
         xConnSetupPrefix csp;
@@ -3760,11 +3849,17 @@ SendConnSetup(ClientPtr client, const char *reason)
 
         root->currentInputMask = pRoot->eventMask | wOtherEventMasks(pRoot);
         pDepth = (xDepth *) (root + 1);
-        for (j = 0; j < root->nDepths; j++) {
-            pDepth = (xDepth *) (((char *) (pDepth + 1)) +
-                                 pDepth->nVisuals * sizeof(xVisualType));
-        }
+        for (j = 0; j < root->nDepths; j++)
+            pDepth = NextConnectionDepth(pDepth);
         root = (xWindowRoot *) pDepth;
+    }
+
+    clientConnectionInfo = CreateConnectionInfoForClient(client, &clientConnectionInfoLength);
+    if (clientConnectionInfo) {
+        clientSetupPrefix = connSetupPrefix;
+        clientSetupPrefix.length = bytes_to_int32(clientConnectionInfoLength);
+        lConnectionInfo = clientConnectionInfo;
+        lconnSetupPrefix = &clientSetupPrefix;
     }
 
     if (client->swapped) {
@@ -3787,6 +3882,7 @@ SendConnSetup(ClientPtr client, const char *reason)
         clientinfo.setup = (xConnSetup *) lConnectionInfo;
         CallCallbacks((&ClientStateCallback), (void *) &clientinfo);
     }
+    free(clientConnectionInfo);
     CancelDispatchExceptionTimer();
     return Success;
 }

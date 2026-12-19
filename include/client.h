@@ -29,6 +29,7 @@
 #ifdef HAVE_DIX_CONFIG_H
 #include <dix-config.h>
 #endif                          /* HAVE_DIX_CONFIG_H */
+#include <X11/Xdefs.h>
 #include <X11/Xfuncproto.h>
 #include <sys/types.h>
 
@@ -56,5 +57,7 @@ extern _X_EXPORT void DetermineClientCmd(pid_t, const char **cmdname,
 extern _X_EXPORT pid_t GetClientPid(struct _Client *client);
 extern _X_EXPORT const char *GetClientCmdName(struct _Client *client);
 extern _X_EXPORT const char *GetClientCmdArgs(struct _Client *client);
+
+Bool ProcessEnvironmentContainsAny(pid_t pid, const char *const *entries, int numEntries);
 
 #endif                          /* CLIENT_H */

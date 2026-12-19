@@ -52,7 +52,10 @@
  */
 
 #include <sys/stat.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "client.h"
@@ -439,6 +442,91 @@ DetermineClientCmd(pid_t pid, const char **cmdname, const char **cmdargs)
         if (cmdargs && sp)
             *cmdargs = strdup(sp);
     }
+#endif
+}
+
+#ifdef __linux__
+static char *
+ReadProcessEnvironment(pid_t pid, size_t *size)
+{
+    char path[64];
+    size_t capacity = 16384;
+    size_t used = 0;
+    char *environment;
+    int fd;
+
+    snprintf(path, sizeof(path), "/proc/%d/environ", pid);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return NULL;
+
+    environment = malloc(capacity);
+    while (environment) {
+        ssize_t bytesRead;
+
+        if (used == capacity) {
+            char *grownEnvironment = realloc(environment, capacity * 2);
+
+            if (!grownEnvironment) {
+                free(environment);
+                environment = NULL;
+                break;
+            }
+            environment = grownEnvironment;
+            capacity *= 2;
+        }
+
+        bytesRead = read(fd, environment + used, capacity - used);
+        if (bytesRead == 0)
+            break;
+
+        if (bytesRead < 0) {
+            if (errno == EINTR)
+                continue;
+            free(environment);
+            environment = NULL;
+            break;
+        }
+
+        used += bytesRead;
+    }
+    close(fd);
+
+    *size = used;
+    return environment;
+}
+#endif
+
+Bool
+ProcessEnvironmentContainsAny(pid_t pid, const char *const *entries, int numEntries)
+{
+#ifdef __linux__
+    size_t environmentSize = 0;
+    size_t offset = 0;
+    Bool found = FALSE;
+    char *environment;
+
+    if (pid == -1)
+        return FALSE;
+
+    environment = ReadProcessEnvironment(pid, &environmentSize);
+    if (!environment)
+        return FALSE;
+
+    while (offset < environmentSize && !found) {
+        const char *entry = environment + offset;
+        size_t entryLength = strnlen(entry, environmentSize - offset);
+
+        for (int i = 0; i < numEntries && !found; i++)
+            found = entryLength == strlen(entries[i]) && memcmp(entry, entries[i], entryLength) == 0;
+
+        offset += entryLength + 1;
+    }
+
+    free(environment);
+    return found;
+#else
+    return FALSE;
 #endif
 }
 

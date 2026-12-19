@@ -49,9 +49,11 @@ compositing you lose transparency without a separate compositor,
 `_NET_WM_WINDOW_OPACITY`, synchronized window resizing, `_NET_WM_FRAME_DRAWN`
 and overlay planes.
 
-picom's `egl` backend shows wrong colors. It picks the 10-bit EGL config that
-exists for HDR windows instead of one matching its own 8-bit window. Use the
-`glx` backend instead, for example `picom --backend glx`.
+picom's `egl` backend shows wrong colors when picom is started with
+`X_ENABLE_30BIT_VISUAL=1` (see [HDR](#hdr)). It then picks the 10-bit EGL
+config that exists for HDR windows instead of one matching its own 8-bit
+window. The `glx` backend doesn't have this problem, but it can't draw windows
+that use the 30-bit visual.
 
 `TearFree` is the old name of this option. It still works but is deprecated,
 and if both are set `Compositing` is used.
@@ -59,6 +61,10 @@ and if both are set `Compositing` is used.
 Per-monitor framebuffers need glamor. When glamor can't be used, for example
 in a virtual machine without 3D acceleration, all monitors share one
 framebuffer like in upstream.
+
+Note that if you use an external compositor (such as picom) then you lose per
+monitor refresh rate and HDR, since those compositors don't support those
+features. They would need to be modified to support that.
 
 Limitations:
 
@@ -233,6 +239,18 @@ An application that does this itself sets the `hdr_output_metadata` window
 property (type CARDINAL, format 8) to a `struct hdr_output_metadata` from the
 kernel's drm_mode.h. It renders PQ content with BT.2020 primaries into a
 window with a 30-bit visual.
+
+The 30-bit visual is only offered to programs started with
+`X_ENABLE_30BIT_VISUAL=1` or `ENABLE_HDR_WSI=1` (which also enables
+VK_hdr_layer) in their environment, for example
+`X_ENABLE_30BIT_VISUAL=1 mpv video.mkv` for the mpv build. Some programs, such
+as VLC and picom's `egl` backend, show wrong colors when the 30-bit visual is
+offered because they pick a 10-bit OpenGL config for their 8-bit window.
+Offering it only on request is a temporary solution until that is fixed. The
+variable only works for programs on the same computer as the X server, and
+only when it's set when the program starts, not when the program sets it
+itself. A separate compositor such as picom needs it to draw windows that use
+the 30-bit visual.
 
 Here's a demo that shows HDR working in this X server:
 
