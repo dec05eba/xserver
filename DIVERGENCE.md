@@ -94,9 +94,11 @@ drawn one at the new size.
 
 - This works best with applications that support `_NET_WM_SYNC_REQUEST`
   (GTK, Qt, Chromium/Electron and others).
-- Applications without `_NET_WM_SYNC_REQUEST` (for example Alacritty, mpv and
-  most games) can sometimes still show a frame that was drawn for the previous
-  size.
+- Applications without it that support `_NET_WM_PING` (for example Alacritty and
+  QuickMedia) work well too, but one that draws all the time can only be resized
+  at half its frame rate.
+- Applications that support neither, or that draw in a separate thread like some
+  games, can sometimes still show a frame that was drawn for the previous size.
 - A window can only be resized as fast as its application draws. If an
   application doesn't draw the new size within 200 milliseconds the window is
   shown anyway.

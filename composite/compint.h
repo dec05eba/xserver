@@ -208,11 +208,22 @@ typedef struct _CompServerSyncRequest {
     int missedAcks;
 } CompServerSyncRequestRec;
 
+typedef struct _CompServerPing {
+    CARD32 serial;
+    CARD32 resizedAt;
+    uint64_t lastFrame;
+    Bool sent;
+    Bool answered;
+    Bool newSizeDrawn;
+    int missedRedraws;
+} CompServerPingRec;
+
 typedef struct _CompServerFrameWait {
     Bool active;
     Bool clientResized;
     OsTimerPtr timer;
     CompServerSyncRequestRec sync;
+    CompServerPingRec ping;
     CompServerDeferredWmRec deferred;
 } CompServerFrameWaitRec;
 
@@ -547,6 +558,9 @@ void
  compServerReconfigureClient(WindowPtr pWin, PixmapPtr pOld, int w, int h);
 
 void
+ compServerPingResizedClient(WindowPtr pWin);
+
+void
  compServerInitFrameWait(CompServerWindowPtr sw);
 
 void
@@ -555,6 +569,25 @@ void
 void
  compServerDeliverWmEvent(ClientPtr client, WindowPtr pWin, Mask eventMask,
                           xEvent *event);
+
+/*
+ * compping.c
+ */
+
+void
+ compServerSendPing(CompServerPingRec *ping, WindowPtr pClient);
+
+Bool
+ compServerIsPingReply(const xEvent *event);
+
+Bool
+ compServerPingAnswered(CompServerPingRec *ping, WindowPtr pClient, const xEvent *reply);
+
+Bool
+ compServerFrameDrawnAfterPing(CompServerPingRec *ping, uint64_t frame);
+
+void
+ compServerPingTimedOut(CompServerPingRec *ping);
 
 /*
  * compdefer.c

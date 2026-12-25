@@ -105,7 +105,8 @@ extern _X_EXPORT WindowPtr CompositeServerHdrWindow(ScreenPtr pScreen,
                                                     BoxPtr pBox);
 
 extern _X_EXPORT void CompositeServerPresented(WindowPtr pWin,
-                                               PixmapPtr pPixmap);
+                                               PixmapPtr pPixmap,
+                                               uint64_t frame);
 
 extern _X_EXPORT Bool CompositeServerRedirectPresentWindow(WindowPtr pWin);
 

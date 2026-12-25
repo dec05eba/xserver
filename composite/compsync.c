@@ -41,6 +41,7 @@
 #include "xacestr.h"
 
 #define COMP_SERVER_FRAME_TIMEOUT_MS 200
+#define COMP_SERVER_REDRAW_TIMEOUT_MS 50
 #define COMP_SERVER_MAX_MISSED_SYNC_ACKS 2
 #define COMP_SERVER_GEOMETRY_MASK (CWX | CWY | CWWidth | CWHeight | CWBorderWidth)
 
@@ -142,6 +143,7 @@ compServerFinishFrame(CompServerWindowPtr sw)
     TimerCancel(wait->timer);
     compServerStopSyncWait(sw);
     wait->sync.sent = FALSE;
+    wait->ping.sent = FALSE;
     wait->active = FALSE;
     compServerEndWait(sw);
 }
@@ -154,6 +156,7 @@ compServerFrameTimeout(OsTimerPtr timer, CARD32 time, void *arg)
 
     if (sync->waiting && sync->newSizeDrawn)
         sync->missedAcks++;
+    compServerPingTimedOut(&sw->wait.ping);
     compServerFinishFrame(sw);
     return 0;
 }
@@ -163,6 +166,28 @@ compServerArmFrameTimeout(CompServerWindowPtr sw)
 {
     sw->wait.timer = TimerSet(sw->wait.timer, 0, COMP_SERVER_FRAME_TIMEOUT_MS,
                               compServerFrameTimeout, sw);
+}
+
+static CARD32
+compServerRedrawTimeout(OsTimerPtr timer, CARD32 time, void *arg)
+{
+    CompServerWindowPtr sw = arg;
+
+    if (!present_window_has_pending_frames(compServerClientWindow(sw->pWin), UINT64_MAX))
+        return compServerFrameTimeout(timer, time, arg);
+
+    compServerArmFrameTimeout(sw);
+    return 0;
+}
+
+static void
+compServerWaitForRedraw(CompServerWindowPtr sw)
+{
+    CompServerPingRec *ping = &sw->wait.ping;
+
+    if (ping->sent && ping->answered && ping->newSizeDrawn)
+        sw->wait.timer = TimerSet(sw->wait.timer, 0, COMP_SERVER_REDRAW_TIMEOUT_MS,
+                                  compServerRedrawTimeout, sw);
 }
 
 static CompServerWindowPtr
@@ -222,6 +247,7 @@ compServerWaitForSync(CompServerWindowPtr sw, SyncCounter *pCounter,
 
     compServerStopSyncWait(sw);
     sw->wait.clientResized = FALSE;
+    sw->wait.ping.sent = FALSE;
     sync->value = value;
     sync->sent = TRUE;
     sync->waiting = TRUE;
@@ -274,16 +300,19 @@ compServerApplyDeferred(CompServerWindowPtr sw)
 {
     CompServerDeferredWmPtr deferred = &sw->wait.deferred;
     WindowPtr pClient = compServerClientWindow(sw->pWin);
+    ClientPtr owner = wClient(pClient);
     Bool resizes;
 
     if (!compServerHasDeferred(deferred))
         return;
 
     resizes = compServerDeferredResizes(deferred, pClient);
+    owner->batchOutput = resizes;
     if (resizes)
         compServerSendSyncRequest(sw);
 
     compServerReplayDeferred(deferred);
+    owner->batchOutput = FALSE;
     if (resizes)
         compServerNoteClientResized(sw);
 }
@@ -368,6 +397,19 @@ compServerReconfigureClient(WindowPtr pWin, PixmapPtr pOld, int w, int h)
 }
 
 void
+compServerPingResizedClient(WindowPtr pWin)
+{
+    CompServerWindowPtr sw;
+
+    if (!pWin->parent || !CompositeServerCompositing(pWin->drawable.pScreen))
+        return;
+
+    sw = GetCompServerWindow(compServerToplevel(pWin));
+    if (sw && sw->wait.active && !sw->wait.sync.sent && pWin == compServerClientWindow(sw->pWin))
+        compServerSendPing(&sw->wait.ping, pWin);
+}
+
+void
 compServerInitFrameWait(CompServerWindowPtr sw)
 {
     compServerInitDeferred(&sw->wait.deferred);
@@ -382,8 +424,18 @@ compServerFreeFrameWait(CompServerWindowPtr sw)
     compServerFreeDeferred(&sw->wait.deferred);
 }
 
+static Bool
+compServerFrameFinishesWait(CompServerWindowPtr sw, WindowPtr pWin, Bool matches, uint64_t frame)
+{
+    CompServerSyncRequestRec *sync = &sw->wait.sync;
+
+    if (sync->sent)
+        return !sync->waiting && !present_window_has_pending_frames(pWin, sync->lastFrame);
+    return matches && compServerFrameDrawnAfterPing(&sw->wait.ping, frame);
+}
+
 void
-CompositeServerPresented(WindowPtr pWin, PixmapPtr pPixmap)
+CompositeServerPresented(WindowPtr pWin, PixmapPtr pPixmap, uint64_t frame)
 {
     CompServerWindowPtr sw;
     Bool matches;
@@ -404,12 +456,11 @@ CompositeServerPresented(WindowPtr pWin, PixmapPtr pPixmap)
     if (matches && sw->wait.sync.waiting)
         sw->wait.sync.newSizeDrawn = TRUE;
 
-    if (sw->wait.sync.sent ?
-        !sw->wait.sync.waiting &&
-        !present_window_has_pending_frames(pWin, sw->wait.sync.lastFrame) :
-        matches)
+    if (compServerFrameFinishesWait(sw, pWin, matches, frame))
         compServerFinishFrame(sw);
-    else if (!matches && pWin == sw->pWin)
+    else if (matches)
+        compServerWaitForRedraw(sw);
+    else if (pWin == sw->pWin)
         compServerUpdateHeldFrame(sw, pPixmap);
 }
 
@@ -501,6 +552,7 @@ compServerProcConfigureWindow(ClientPtr client)
     REQUEST(xConfigureWindowReq);
     CompServerWindowPtr sw = NULL;
     WindowPtr pWin, pClient;
+    ClientPtr owner;
     Bool resizes;
     int rc;
 
@@ -525,10 +577,29 @@ compServerProcConfigureWindow(ClientPtr client)
     else if (resizes && pWin == pClient && !sw->wait.sync.waiting)
         compServerSendSyncRequest(sw);
 
+    owner = wClient(pClient);
+    owner->batchOutput = resizes;
     rc = (*compServerConfigureWindow) (client);
+    owner->batchOutput = FALSE;
     if (rc == Success && resizes && pWin == pClient)
         compServerNoteClientResized(sw);
     return rc;
+}
+
+static void
+compServerHandlePingReply(ClientPtr client, const xEvent *reply)
+{
+    WindowPtr pWin;
+    CompServerWindowPtr sw;
+
+    if (dixLookupWindow(&pWin, reply->u.clientMessage.u.l.longs2, client, DixGetAttrAccess) != Success ||
+        !pWin->parent || wClient(pWin) != client)
+        return;
+
+    sw = GetCompServerWindow(compServerToplevel(pWin));
+    if (sw && pWin == compServerClientWindow(sw->pWin) &&
+        compServerPingAnswered(&sw->wait.ping, pWin, reply))
+        compServerWaitForRedraw(sw);
 }
 
 static int
@@ -537,8 +608,14 @@ compServerProcSendEvent(ClientPtr client)
     REQUEST(xSendEventReq);
     CompServerWindowPtr sw = NULL;
     WindowPtr pWin;
+    Bool validLength = client->req_len == bytes_to_int32(sizeof(*stuff));
 
-    if (client->req_len == bytes_to_int32(sizeof(*stuff)) &&
+    if (validLength && compServerIsPingReply(&stuff->event)) {
+        compServerHandlePingReply(client, &stuff->event);
+        return Success;
+    }
+
+    if (validLength &&
         stuff->propagate == xFalse &&
         (stuff->event.u.u.type & 0x7f) == ConfigureNotify)
         sw = compServerWmTarget(client, stuff->destination, &pWin);

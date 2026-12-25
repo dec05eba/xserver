@@ -112,6 +112,7 @@ typedef struct _Client {
     ClientIdPtr clientIds;
     int req_fds;
     Bool hide30BitVisual;
+    Bool batchOutput;
 } ClientRec;
 
 static inline void

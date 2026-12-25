@@ -464,7 +464,7 @@ present_window_flip(present_flip_slot_ptr slot, present_vblank_ptr vblank)
     present_set_tree_pixmap(pixmap_window, old_pixmap, pixmap);
     pixmap->refcnt++;
     vblank->executed = TRUE;
-    CompositeServerPresented(vblank->window, pixmap);
+    CompositeServerPresented(vblank->window, pixmap, vblank->frame);
 
     if (slot->window_pixmap &&
         (old_pixmap == slot->flip_pixmap ||
