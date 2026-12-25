@@ -1445,7 +1445,7 @@ present_scmd_abort_vblank(ScreenPtr screen, WindowPtr window, RRCrtcPtr crtc, ui
 
     if (crtc == NULL)
         present_fake_abort_vblank(screen, event_id, msc);
-    else
+    else if (RRCrtcExists(screen, crtc))
     {
         present_screen_priv_ptr     screen_priv = present_screen_priv(screen);
 
