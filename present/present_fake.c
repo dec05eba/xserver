@@ -24,11 +24,12 @@
 #include "present_priv.h"
 #include "list.h"
 
-static struct xorg_list fake_vblank_queue;
+static struct xorg_list fake_vblank_queue = { &fake_vblank_queue, &fake_vblank_queue };
 
 typedef struct present_fake_vblank {
     struct xorg_list            list;
     uint64_t                    event_id;
+    uint64_t                    msc;
     OsTimerPtr                  timer;
     ScreenPtr                   screen;
 } present_fake_vblank_rec, *present_fake_vblank_ptr;
@@ -44,12 +45,12 @@ present_fake_get_ust_msc(ScreenPtr screen, uint64_t *ust, uint64_t *msc)
 }
 
 static void
-present_fake_notify(ScreenPtr screen, uint64_t event_id)
+present_fake_notify(ScreenPtr screen, uint64_t event_id, uint64_t earliest_msc)
 {
     uint64_t                    ust, msc;
 
     present_fake_get_ust_msc(screen, &ust, &msc);
-    present_event_notify(event_id, ust, msc);
+    present_event_notify(event_id, ust, msc_is_after(earliest_msc, msc) ? earliest_msc : msc);
 }
 
 static CARD32
@@ -59,7 +60,7 @@ present_fake_do_timer(OsTimerPtr timer,
 {
     present_fake_vblank_ptr     fake_vblank = arg;
 
-    present_fake_notify(fake_vblank->screen, fake_vblank->event_id);
+    present_fake_notify(fake_vblank->screen, fake_vblank->event_id, fake_vblank->msc);
     xorg_list_del(&fake_vblank->list);
     TimerFree(fake_vblank->timer);
     free(fake_vblank);
@@ -93,7 +94,7 @@ present_fake_queue_vblank(ScreenPtr     screen,
     present_fake_vblank_ptr     fake_vblank;
 
     if (delay <= 0) {
-        present_fake_notify(screen, event_id);
+        present_fake_notify(screen, event_id, 0);
         return Success;
     }
 
@@ -103,6 +104,7 @@ present_fake_queue_vblank(ScreenPtr     screen,
 
     fake_vblank->screen = screen;
     fake_vblank->event_id = event_id;
+    fake_vblank->msc = msc;
     fake_vblank->timer = TimerSet(NULL, 0, delay, present_fake_do_timer, fake_vblank);
     if (!fake_vblank->timer) {
         free(fake_vblank);
@@ -112,6 +114,15 @@ present_fake_queue_vblank(ScreenPtr     screen,
     xorg_list_add(&fake_vblank->list, &fake_vblank_queue);
 
     return Success;
+}
+
+void
+present_crtc_turned_on(void)
+{
+    present_fake_vblank_ptr     fake_vblank;
+
+    xorg_list_for_each_entry(fake_vblank, &fake_vblank_queue, list)
+        TimerSet(fake_vblank->timer, 0, 1, present_fake_do_timer, fake_vblank);
 }
 
 uint32_t FakeScreenFps = 0;

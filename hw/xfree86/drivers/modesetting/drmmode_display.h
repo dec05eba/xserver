@@ -626,6 +626,11 @@ typedef struct {
 } drmmode_vblank_emul_rec;
 
 typedef struct {
+    OsTimerPtr timer;
+    Bool armed;
+} drmmode_vblank_watchdog_rec;
+
+typedef struct {
     Bool enabled;
     Bool pending;
     Bool pending_enabled;
@@ -715,6 +720,7 @@ typedef struct {
 
     uint64_t next_msc;
     drmmode_vblank_emul_rec vblank_emul;
+    drmmode_vblank_watchdog_rec vblank_watchdog;
 
     Bool need_modeset;
     struct xorg_list mode_list;

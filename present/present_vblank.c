@@ -46,13 +46,25 @@ present_vblank_suboptimal(present_vblank_ptr vblank)
     return vblank->reason == PRESENT_FLIP_REASON_BUFFER_FORMAT;
 }
 
+static void
+present_window_msc_reported(WindowPtr window, uint64_t window_msc)
+{
+    present_window_priv_ptr window_priv = present_window_priv(window);
+    uint64_t crtc_msc = window_msc + window_priv->msc_offset;
+
+    if (msc_is_after(crtc_msc, window_priv->msc))
+        window_priv->msc = crtc_msc;
+}
+
 void
 present_vblank_notify(present_vblank_ptr vblank, CARD8 kind, CARD8 mode, uint64_t ust, uint64_t crtc_msc)
 {
     int n;
 
-    if (vblank->window)
+    if (vblank->window) {
+        present_window_msc_reported(vblank->window, crtc_msc - vblank->msc_offset);
         present_send_complete_notify(vblank->window, kind, mode, vblank->serial, ust, crtc_msc - vblank->msc_offset);
+    }
     for (n = 0; n < vblank->num_notifies; n++) {
         WindowPtr   window = vblank->notifies[n].window;
         CARD32      serial = vblank->notifies[n].serial;

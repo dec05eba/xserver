@@ -200,6 +200,13 @@ present_frames_latched(void);
 extern _X_EXPORT Bool
 present_frames_latched_pending(void);
 
+/*
+ * Called when a CRTC is turned on. Windows without a CRTC count a vblank per
+ * second, so what waits for one of those is run now instead
+ */
+extern _X_EXPORT void
+present_crtc_turned_on(void);
+
 typedef void (*present_complete_notify_proc)(WindowPtr window,
                                              CARD8 kind,
                                              CARD8 mode,

@@ -2294,6 +2294,8 @@ drmmode_crtc_dpms(xf86CrtcPtr crtc, int mode)
 
     /* XXX Check if DPMS mode is already the right one */
 
+    if (mode == DPMSModeOn && drmmode_crtc->dpms_mode != DPMSModeOn)
+        present_crtc_turned_on();
     drmmode_crtc->dpms_mode = mode;
 
     if (ms->atomic_modeset) {

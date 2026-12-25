@@ -51,6 +51,10 @@
 static struct xorg_list ms_drm_queue;
 static uint32_t ms_drm_seq;
 
+#define MS_VBLANK_WATCHDOG_MSEC 250
+
+static void ms_vblank_watchdog_arm(xf86CrtcPtr crtc);
+
 static void box_intersect(BoxPtr dest, BoxPtr a, BoxPtr b)
 {
     dest->x1 = a->x1 > b->x1 ? a->x1 : b->x1;
@@ -504,6 +508,9 @@ ms_vblank_crtc_fini(xf86CrtcPtr crtc)
 
     TimerFree(drmmode_crtc->vblank_emul.timer);
     drmmode_crtc->vblank_emul.timer = NULL;
+    TimerFree(drmmode_crtc->vblank_watchdog.timer);
+    drmmode_crtc->vblank_watchdog.timer = NULL;
+    drmmode_crtc->vblank_watchdog.armed = FALSE;
 }
 
 static Bool
@@ -605,6 +612,16 @@ ms_queue_coalesce(xf86CrtcPtr crtc, uint32_t seq, uint64_t msc)
     return TRUE;
 }
 
+static void
+ms_kernel_vblank_queued(xf86CrtcPtr crtc, uint32_t seq, uint64_t msc,
+                        uint64_t *msc_queued)
+{
+    ms_drm_set_seq_queued(seq, msc);
+    if (msc_queued)
+        *msc_queued = msc;
+    ms_vblank_watchdog_arm(crtc);
+}
+
 static Bool
 ms_queue_kernel_vblank(xf86CrtcPtr crtc, ms_queue_flag flags,
                        uint64_t msc, uint64_t *msc_queued, uint32_t seq)
@@ -635,9 +652,7 @@ ms_queue_kernel_vblank(xf86CrtcPtr crtc, ms_queue_flag flags,
                                        drm_flags, msc, &kernel_queued, seq);
             if (ret == 0) {
                 msc = ms_kernel_msc_to_crtc_msc(crtc, kernel_queued, TRUE);
-                ms_drm_set_seq_queued(seq, msc);
-                if (msc_queued)
-                    *msc_queued = msc;
+                ms_kernel_vblank_queued(crtc, seq, msc, msc_queued);
                 ms->has_queue_sequence = TRUE;
                 return TRUE;
             }
@@ -664,9 +679,7 @@ ms_queue_kernel_vblank(xf86CrtcPtr crtc, ms_queue_flag flags,
         ret = drmWaitVBlank(ms->fd, &vbl);
         if (ret == 0) {
             msc = ms_kernel_msc_to_crtc_msc(crtc, vbl.reply.sequence, FALSE);
-            ms_drm_set_seq_queued(seq, msc);
-            if (msc_queued)
-                *msc_queued = msc;
+            ms_kernel_vblank_queued(crtc, seq, msc, msc_queued);
             return TRUE;
         }
     check:
@@ -938,13 +951,98 @@ ms_drm_handle_lost(xf86CrtcPtr crtc, uint64_t next_msc, uint64_t msc, uint64_t u
 }
 
 static void
-ms_drm_sequence_handler(int fd, uint64_t frame, uint64_t ns, Bool is64bit, uint64_t user_data)
+ms_drm_handle_expired(xf86CrtcPtr crtc, uint64_t msc, uint64_t ust)
 {
     struct ms_drm_queue *q, *tmp;
+
+    xorg_list_for_each_entry_safe(q, tmp, &ms_drm_queue, list) {
+        if (q->crtc == crtc && q->msc <= msc) {
+            xorg_list_del(&q->list);
+            if (!q->aborted)
+                q->handler(msc, ust, q->data);
+            free(q);
+        }
+    }
+}
+
+static void
+ms_drm_queue_next(xf86CrtcPtr crtc, uint64_t msc, uint64_t ust)
+{
+    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
+    uint64_t unqueued_msc = UINT64_MAX, next_msc = UINT64_MAX;
+    struct ms_drm_queue *q;
+    uint32_t seq = 0;
+
+    /* Find this CRTC's next queued MSC and next non-queued MSC to be handled */
+    xorg_list_for_each_entry(q, &ms_drm_queue, list) {
+        if (q->crtc == crtc) {
+            if (q->kernel_queued) {
+                if (q->msc < next_msc)
+                    next_msc = q->msc;
+            } else if (q->msc < unqueued_msc) {
+                unqueued_msc = q->msc;
+                seq = q->seq;
+            }
+        }
+    }
+
+    /* Queue an event if the next queued MSC isn't soon enough */
+    drmmode_crtc->next_msc = next_msc;
+    if (unqueued_msc < next_msc &&
+        !ms_queue_kernel_vblank(crtc, MS_QUEUE_ABSOLUTE, unqueued_msc, NULL, seq)) {
+        xf86DrvMsg(crtc->scrn->scrnIndex, X_WARNING,
+                   "failed to queue next vblank event, handling waiting events now\n");
+        ms_drm_handle_lost(crtc, next_msc, msc, ust);
+    }
+}
+
+/* The kernel only delivers a vblank event while the count is at most 2^23 past
+ * the event's target. amdgpu's count can jump by almost 2^24 when the hardware
+ * counter is reset, and events queued before that are only sent when the CRTC
+ * is turned off.
+ */
+static CARD32
+ms_vblank_watchdog_expired(OsTimerPtr timer, CARD32 now, void *data)
+{
+    xf86CrtcPtr crtc = data;
+    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
+    uint64_t msc, ust;
+
+    drmmode_crtc->vblank_watchdog.armed = FALSE;
+    if (drmmode_crtc->next_msc == UINT64_MAX || ms_get_crtc_ust_msc(crtc, &ust, &msc) != Success)
+        return 0;
+
+    if (msc > drmmode_crtc->next_msc) {
+        ms_drm_handle_expired(crtc, msc, ust);
+        ms_drm_queue_next(crtc, msc, ust);
+    }
+
+    if (drmmode_crtc->next_msc != UINT64_MAX)
+        ms_vblank_watchdog_arm(crtc);
+    return 0;
+}
+
+static void
+ms_vblank_watchdog_arm(xf86CrtcPtr crtc)
+{
+    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
+    drmmode_vblank_watchdog_rec *watchdog = &drmmode_crtc->vblank_watchdog;
+
+    if (watchdog->armed)
+        return;
+
+    watchdog->timer = TimerSet(watchdog->timer, 0, MS_VBLANK_WATCHDOG_MSEC, ms_vblank_watchdog_expired, crtc);
+    watchdog->armed = watchdog->timer != NULL;
+}
+
+static void
+ms_drm_sequence_handler(int fd, uint64_t frame, uint64_t ns, Bool is64bit, uint64_t user_data)
+{
+    struct ms_drm_queue *q;
     uint32_t seq = (uint32_t) user_data;
     xf86CrtcPtr crtc = NULL;
     drmmode_crtc_private_ptr drmmode_crtc;
-    uint64_t msc, unqueued_msc = UINT64_MAX, next_msc = UINT64_MAX;
+    uint64_t msc;
 
     /* Handle the seq for this event first in order to get the CRTC */
     xorg_list_for_each_entry(q, &ms_drm_queue, list) {
@@ -970,42 +1068,13 @@ ms_drm_sequence_handler(int fd, uint64_t frame, uint64_t ns, Bool is64bit, uint6
     if (!crtc)
         return;
 
-    /* Now run all of the vblank events for this CRTC with an expired MSC */
-    xorg_list_for_each_entry_safe(q, tmp, &ms_drm_queue, list) {
-        if (q->crtc == crtc && q->msc <= msc) {
-            xorg_list_del(&q->list);
-            if (!q->aborted)
-                q->handler(msc, ns / 1000, q->data);
-            free(q);
-        }
-    }
+    ms_drm_handle_expired(crtc, msc, ns / 1000);
     ms_cursor_flip_done(crtc, seq);
     ms_overlay_event_done(crtc, seq, msc, ns / 1000);
     if (ms_tearfree_is_active_on_crtc(crtc))
         SetBlockHandlerDeadline(GetTimeInMicros());
 
-    /* Find this CRTC's next queued MSC and next non-queued MSC to be handled */
-    xorg_list_for_each_entry(q, &ms_drm_queue, list) {
-        if (q->crtc == crtc) {
-            if (q->kernel_queued) {
-                if (q->msc < next_msc)
-                    next_msc = q->msc;
-            } else if (q->msc < unqueued_msc) {
-                unqueued_msc = q->msc;
-                seq = q->seq;
-            }
-        }
-    }
-
-    /* Queue an event if the next queued MSC isn't soon enough */
-    drmmode_crtc = crtc->driver_private;
-    drmmode_crtc->next_msc = next_msc;
-    if (unqueued_msc < next_msc &&
-        !ms_queue_kernel_vblank(crtc, MS_QUEUE_ABSOLUTE, unqueued_msc, NULL, seq)) {
-        xf86DrvMsg(crtc->scrn->scrnIndex, X_WARNING,
-                   "failed to queue next vblank event, handling waiting events now\n");
-        ms_drm_handle_lost(crtc, next_msc, msc, ns / 1000);
-    }
+    ms_drm_queue_next(crtc, msc, ns / 1000);
 }
 
 static void

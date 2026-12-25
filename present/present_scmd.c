@@ -605,8 +605,7 @@ present_re_execute(present_vblank_ptr vblank)
 {
     uint64_t            ust = 0, crtc_msc = 0;
 
-    if (vblank->crtc)
-        (void) present_get_ust_msc(vblank->screen, vblank->crtc, &ust, &crtc_msc);
+    (void) present_get_ust_msc(vblank->screen, vblank->crtc, &ust, &crtc_msc);
 
     present_execute(vblank, ust, crtc_msc);
 }
@@ -660,29 +659,36 @@ present_flip_waits(present_flip_slot_ptr slot, present_vblank_ptr vblank)
 
 static Bool present_latched_retry_queued;
 
-static Bool
-present_retry_unlatched_frames(ClientPtr client, void *closure)
+static present_vblank_ptr
+present_first_latched_frame(void)
 {
-    present_vblank_ptr vblank, tmp;
-    struct xorg_list ready;
+    present_vblank_ptr vblank;
 
-    present_latched_retry_queued = FALSE;
-    xorg_list_init(&ready);
-    xorg_list_for_each_entry_safe(vblank, tmp, &present_flip_queue, event_queue) {
+    xorg_list_for_each_entry(vblank, &present_flip_queue, event_queue) {
         present_flip_slot_ptr slot;
 
         if (!vblank->queued || !vblank->flip_ready || !vblank->window)
             continue;
 
         slot = present_get_window_flip_slot(present_screen_priv(vblank->screen), vblank->window);
-        if (!present_flip_waits(slot, vblank)) {
-            xorg_list_del(&vblank->event_queue);
-            xorg_list_append(&vblank->event_queue, &ready);
-        }
+        if (!present_flip_waits(slot, vblank))
+            return vblank;
     }
+    return NULL;
+}
 
-    xorg_list_for_each_entry_safe(vblank, tmp, &ready, event_queue)
+static Bool
+present_retry_unlatched_frames(ClientPtr client, void *closure)
+{
+    present_vblank_ptr vblank;
+
+    present_latched_retry_queued = FALSE;
+    while ((vblank = present_first_latched_frame())) {
+        xorg_list_del(&vblank->event_queue);
+        xorg_list_append(&vblank->event_queue, &present_exec_queue);
+        vblank->flip_ready = FALSE;
         present_re_execute(vblank);
+    }
     return TRUE;
 }
 
@@ -1261,9 +1267,10 @@ present_scmd_update_window_crtc(WindowPtr window, RRCrtcPtr crtc, uint64_t new_m
 {
     present_window_priv_ptr window_priv = present_get_window_priv(window, TRUE);
     uint64_t                old_ust, old_msc;
+    Bool                    fake_crtc_behind = !crtc && msc_is_after(window_priv->msc, new_msc);
 
     /* Crtc unchanged, no offset. */
-    if (crtc == window_priv->crtc)
+    if (crtc == window_priv->crtc && !fake_crtc_behind)
         return;
 
     /* No crtc earlier to offset against, just set the crtc. */
@@ -1274,7 +1281,8 @@ present_scmd_update_window_crtc(WindowPtr window, RRCrtcPtr crtc, uint64_t new_m
 
     /* Crtc may have been turned off or be destroyed, just use whatever previous MSC we'd seen from this CRTC. */
     if (!RRCrtcExists(window->drawable.pScreen, window_priv->crtc) ||
-        present_get_ust_msc(window->drawable.pScreen, window_priv->crtc, &old_ust, &old_msc) != Success)
+        present_get_ust_msc(window->drawable.pScreen, window_priv->crtc, &old_ust, &old_msc) != Success ||
+        msc_is_after(window_priv->msc, old_msc))
         old_msc = window_priv->msc;
 
     window_priv->msc_offset += new_msc - old_msc;
@@ -1342,6 +1350,10 @@ present_scmd_pixmap(WindowPtr window,
     }
 
     ret = present_get_ust_msc(screen, target_crtc, &ust, &crtc_msc);
+    if (ret != Success && !pixmap) {
+        target_crtc = present_get_crtc(window);
+        ret = present_get_ust_msc(screen, target_crtc, &ust, &crtc_msc);
+    }
 
     present_scmd_update_window_crtc(window, target_crtc, crtc_msc);
 
@@ -1351,11 +1363,12 @@ present_scmd_pixmap(WindowPtr window,
         window_priv->msc = crtc_msc;
     }
 
-    target_msc = present_get_target_msc(target_window_msc + window_priv->msc_offset,
-                                        crtc_msc,
-                                        divisor,
-                                        remainder,
-                                        options);
+    target_msc = window_priv->msc_offset +
+        present_get_target_msc(target_window_msc,
+                               crtc_msc - window_priv->msc_offset,
+                               divisor,
+                               remainder,
+                               options);
 
     /*
      * Look for a matching presentation already on the list and
